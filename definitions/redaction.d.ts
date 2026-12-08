@@ -12,7 +12,7 @@ export declare function redactSetCookie(value: string): string;
 export declare function redactorFor(name: string): (value: string) => string;
 export declare function redactHeaderValue(name: string, value: unknown): string | string[];
 export declare function redactHeaders(headers: Request["headers"]): Request["headers"];
-export declare function redactQueryValue(value: Query[string]): Query[string];
+export declare function redactQueryValue(value: Query[string], kind?: SecretKind): Query[string];
 export declare function redactQuery(query: Query): Query;
 export declare function redactParamPair(pair: string): string;
 export declare function redactOriginalURL(maybeURL?: string): string;

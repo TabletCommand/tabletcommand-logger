@@ -2,7 +2,7 @@
 
 Tablet Command shared logging and metrics library for Node.js services.
 
-Version 4.0.1 uses **Pino** for structured JSON logging to `process.stdout`.
+Version 4.0.2 uses **Pino** for structured JSON logging to `process.stdout`.
 
 ---
 
@@ -94,8 +94,10 @@ Credentials and secrets are redacted before leaving the process:
 - Request Cookies (`cookie`): Cookie names are preserved, values are masked with `<redacted>`.
 - Response Set-Cookie (`set-cookie`): Redacts only the first pair's cookie value (`<name>=<redacted>`) while leaving security attributes (`Path`, `Domain`, `Max-Age`, `HttpOnly`, `Secure`, `SameSite`) intact for auditing visibility.
 - Key matching: names are compared lowercased with `-` and `_` removed, so `authToken`, `AUTH_TOKEN` and `auth-token` are the same key. The list in `src/redaction.ts` comes from an audit of `massive-tyrion` and `tabletcommand-backend-models`.
-- Prefix kept (7 characters): any name containing `apikey` (`departmentApiKey`, `x-api-key`, ...), any name ending in `token` except pagination cursors (`accessToken`, `refresh_token`, `x-tc-auth-token`, ...), and `signupKey`, `partnerKey`, `cadKey`, `vendorKey`, `licenseKey`, `licenseCode`, `mark43Key`, `authKey`, `accessCode`, `joinCode`, `jwt`, `authHeader`, `sessionCookie`.
+- Prefix kept (7 characters): any name containing `apikey` (`departmentApiKey`, `x-api-key`, ...), any name ending in `token` except pagination cursors (`accessToken`, `refresh_token`, `x-tc-auth-token`, ...), and `signupKey`, `partnerKey`, `cadKey`, `vendorKey`, `licenseKey`, `licenseCode`, `mark43Key`, `authKey`, `accessCode`, `joinCode`, `jwt`, `authHeader`, `sessionCookie`, `clientId`, `custId`.
 - Completely masked (`<redacted>`): any name containing `password`, `passwd`, `passphrase`, `secret`, `credential`, `privateKey`, `signingKey` or `encryptionKey`, and `pass`, `pwd`, `auth_pass`, `salt`, `ssn`, `dateOfBirth`, `licenseNumber`, `doorCode`.
+- URLs and connection strings (`url`, `baseURL`, `href`, `uri`, `*url`, `*uri`, `connectionString`, `dsn`): strips `user:pass@` authority userinfo and redacts secret query parameters using the same rules as `redactQuery` and `redactOriginalURL`. Plain URLs without `?` or `@` are returned untouched.
+- Axios error request bodies: parses JSON and `application/x-www-form-urlencoded` string bodies (and `URLSearchParams`) on `isAxiosError` errors up to `MAX_PARSE_BODY_BYTES` (16 KB) and redacts secret fields before serialization. Larger string bodies become `<redacted: N chars>` / `<redacted: N bytes>`, binary/stream bodies become `<redacted: binary>`, and malformed bodies fall back to `<redacted>`.
 - Booleans, numbers and `null` under a secret name (`hasAuthSecret`, `minPasswordLength`) are left readable.
 - Objects with `toJSON` (Mongoose documents, axios errors) are redacted as they serialize. The caller's object is never changed.
 - Depth Limit (`MAX_REDACT_DEPTH = 10`): values nested deeper are written as they are.
@@ -104,7 +106,11 @@ Credentials and secrets are redacted before leaving the process:
 
 ## Changelog
 
-### 4.0.1
+### 4.0.2
+- **Added**: `clientId` and `custId` prefix redaction rules (7-character prefix).
+- **Added**: URL and connection string redaction (`redactURLString`) for `url`, `baseURL`, `href`, `uri`, `*url`, `*uri`, `connectionString`, and `dsn`, stripping `user:pass@` userinfo and redacting secret query parameters.
+- **Added**: Axios error request body parsing and redaction (`MAX_PARSE_BODY_BYTES = 16 KB`) for JSON and `application/x-www-form-urlencoded` payloads, with size-cap and binary fallbacks.
+- **Changed**: Express access logs now redact `req.query` (`redactQuery`) using the same parameter rules as `originalUrl` (`redactOriginalURL`): `password`/`pass` values become `<redacted>`, and `token`, `client_id`, and `custId` values are cut to 7 characters.
 - **Fixed**: The log date is written to `timestamp` instead of pino's default `time`, so Datadog dates each line when it was logged rather than when it was ingested.
 
 ### 4.0.0

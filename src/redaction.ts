@@ -138,12 +138,19 @@ export function redactHeaders(headers: Request["headers"]): Request["headers"] {
   return clean;
 }
 
-export function redactQueryValue(value: Query[string]): Query[string] {
+// One rule for a query parameter name, whether it comes from a URL string or req.query.
+function paramKind(name: string): SecretKind | null {
+  const kind = secretKind(decodeName(name)) ?? (isKeyParam(name) ? "prefix" : null);
+  // Header-only kinds mean nothing for a query value, so treat them as a key.
+  return kind === "cookie" || kind === "set-cookie" ? "prefix" : kind;
+}
+
+export function redactQueryValue(value: Query[string], kind: SecretKind = "prefix"): Query[string] {
   if (_.isString(value)) {
-    return keepPrefix(value);
+    return redactString(kind, value);
   }
   if (_.isArray(value)) {
-    return value.map((entry: unknown) => (_.isString(entry) ? keepPrefix(entry) : redacted));
+    return value.map((entry: unknown) => (_.isString(entry) ? redactString(kind, entry) : redacted));
   }
   return redacted;
 }
@@ -151,10 +158,11 @@ export function redactQueryValue(value: Query[string]): Query[string] {
 export function redactQuery(query: Query): Query {
   const clean: Query = { ...query };
   for (const [name, value] of Object.entries(clean)) {
-    if (_.isUndefined(value) || !isKeyParam(name)) {
+    const kind = paramKind(name);
+    if (_.isUndefined(value) || !kind) {
       continue;
     }
-    clean[name] = redactQueryValue(value);
+    clean[name] = redactQueryValue(value, kind);
   }
   return clean;
 }
@@ -164,8 +172,7 @@ export function redactParamPair(pair: string): string {
   if (split < 0) {
     return pair;
   }
-  const rawName = pair.substring(0, split);
-  const kind = secretKind(decodeName(rawName)) ?? (isKeyParam(rawName) ? "prefix" : null);
+  const kind = paramKind(pair.substring(0, split));
   if (!kind) {
     return pair;
   }
@@ -196,10 +203,12 @@ const urlKeys = new Set([
   "baseurl",
   "href",
   "uri",
+  "connectionstring",
+  "dsn",
 ]);
 
 function isUrlKey(normalizedName: string): boolean {
-  return urlKeys.has(normalizedName) || normalizedName.endsWith("url");
+  return urlKeys.has(normalizedName) || normalizedName.endsWith("url") || normalizedName.endsWith("uri");
 }
 
 function stripUrlUserinfo(raw: string): string {
@@ -427,6 +436,9 @@ function redactAxiosBody(data: unknown, headers: unknown, depth: number): unknow
     if (data === "") {
       return "";
     }
+    if (data.length > MAX_PARSE_BODY_BYTES) {
+      return `<redacted: ${data.length} chars>`;
+    }
     const byteLength = Buffer.byteLength(data, "utf8");
     if (byteLength > MAX_PARSE_BODY_BYTES) {
       return `<redacted: ${byteLength} bytes>`;
@@ -467,7 +479,7 @@ function redactAxiosBody(data: unknown, headers: unknown, depth: number): unknow
   return data;
 }
 
-function redactAxiosConfig(configValue: unknown, depth: number): unknown {
+function redactAxiosConfig(configValue: unknown, depth: number, rawAxiosData?: unknown): unknown {
   if (configValue === null || typeof configValue !== "object" || depth > MAX_REDACT_DEPTH) {
     return configValue;
   }
@@ -475,7 +487,7 @@ function redactAxiosConfig(configValue: unknown, depth: number): unknown {
   if (!record) {
     return configValue;
   }
-  return walkRecord(record, depth, false, true);
+  return walkRecord(record, depth, false, true, rawAxiosData);
 }
 
 function redactAxiosResponse(responseValue: unknown, depth: number): unknown {
@@ -497,7 +509,8 @@ function walkRecord(
   record: Record<string, unknown>,
   depth: number,
   isAxiosErr: boolean,
-  isAxiosConfig: boolean
+  isAxiosConfig: boolean,
+  rawAxiosData?: unknown
 ): Record<string, unknown> {
   // Copy on write: the caller's object is never changed, and an object with nothing to
   // redact is returned as it is.
@@ -510,9 +523,9 @@ function walkRecord(
     if (kind) {
       next = redactSecretValue(kind, entry);
     } else if (isAxiosConfig && key === "data") {
-      next = redactAxiosBody(entry, record.headers, depth + 1);
+      next = redactAxiosBody(rawAxiosData !== undefined ? rawAxiosData : entry, record.headers, depth + 1);
     } else if (isAxiosErr && key === "config") {
-      next = redactAxiosConfig(entry, depth + 1);
+      next = redactAxiosConfig(entry, depth + 1, rawAxiosData);
     } else if (isAxiosErr && key === "response" && entry !== null && typeof entry === "object") {
       next = redactAxiosResponse(entry, depth + 1);
     } else if (typeof entry === "string" && isUrlKey(normalized)) {
@@ -533,9 +546,17 @@ function walk(value: unknown, depth: number): unknown {
     return value;
   }
 
-  // Check isAxiosError before calling toJSON(): AxiosError.prototype.toJSON() drops
-  // isAxiosError, and formatters.log runs before serializers.err on logger.error({ err }).
+  // Check isAxiosError and capture raw config.data before calling toJSON():
+  // AxiosError.prototype.toJSON() drops isAxiosError and converts typed arrays/streams
+  // in config.data to plain objects, and formatters.log runs before serializers.err.
   const isAxiosErr = isAxiosErrorObject(value);
+  const rawAxiosConfig = isAxiosErr ? (value as { config?: unknown }).config : undefined;
+  const rawAxiosData =
+    rawAxiosConfig !== null &&
+    typeof rawAxiosConfig === "object" &&
+    Object.prototype.hasOwnProperty.call(rawAxiosConfig, "data")
+      ? (rawAxiosConfig as { data?: unknown }).data
+      : undefined;
 
   // Mongoose documents, axios errors and the like serialize through toJSON, so redact
   // what will actually be written. Other class instances (raw req/res, Error) are left
@@ -566,7 +587,7 @@ function walk(value: unknown, depth: number): unknown {
     return copy || source;
   }
 
-  return walkRecord(source as Record<string, unknown>, depth, isAxiosErr, false);
+  return walkRecord(source as Record<string, unknown>, depth, isAxiosErr, false, rawAxiosData);
 }
 
 // Redacts every secret-named key in a log object, bindings or serialized value.

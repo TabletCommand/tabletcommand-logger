@@ -19,6 +19,7 @@ Clarington
 clientid
 CLSD
 CONFIRE
+connectionstring
 crisys
 custid
 dateofbirth
@@ -27,6 +28,7 @@ devops
 DISP
 dmon
 doorcode
+dsn
 encryptionkey
 Enroute
 expireat
@@ -84,6 +86,7 @@ tabletcommand
 tyrion
 unixtime
 Ursache
+userinfo
 vendorkey
 Verdugo
 Versaterm
