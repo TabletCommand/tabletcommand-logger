@@ -199,6 +199,18 @@ const pino_logger_1 = __importDefault(require("../pino-logger"));
             (0, logger_1.redactQuery)(query);
             chai_1.assert.deepEqual(query, { apikey: sample });
         });
+        (0, node_test_1.it)("redactQuery and redactOriginalURL redact the same parameters the same way", () => {
+            const query = {
+                password: "hunter2",
+                token: "abcdefghijkl",
+                client_id: "CID123456789",
+                apiKey: "abcdefghijkl",
+                page: "2",
+            };
+            const redactedUrl = (0, logger_1.redactOriginalURL)("/p?" + new URLSearchParams(query).toString());
+            const fromURL = Object.fromEntries(new URLSearchParams(redactedUrl.substring(redactedUrl.indexOf("?") + 1)));
+            chai_1.assert.deepEqual((0, logger_1.redactQuery)(query), fromURL);
+        });
     });
     (0, node_test_1.describe)("Redact Original URL", () => {
         const url = "http://local:3442/incident?";

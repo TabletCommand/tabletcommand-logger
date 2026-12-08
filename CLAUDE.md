@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 `tabletcommand-logger` is the shared logging and metrics library for Tablet Command Node.js/TypeScript backend services. It is published to Tablet Command's private npm registry and consumed across ~17 services in `massive-tyrion`.
 
-Version **4.0.0** is powered by **Pino**, writing structured JSON directly to `process.stdout` where Kubernetes container log collectors (Datadog Agent) tail it.
+Version **4.x** is powered by **Pino**, writing structured JSON directly to `process.stdout` where Kubernetes container log collectors (Datadog Agent) tail it.
 
 ---
 
@@ -46,13 +46,15 @@ Version **4.0.0** is powered by **Pino**, writing structured JSON directly to `p
    - `redactSecrets()` walks each log object (`formatters.log`), the root bindings (`formatters.bindings`), every child's bindings (`child()` is overridden on the root logger, since pino resets the bindings formatter for children), serialized errors and `req.body`, up to `MAX_REDACT_DEPTH = 10`. It copies on write and never mutates the caller's object.
    - Keys are matched by `secretKind()`: lowercased with `-`/`_` removed, so one entry covers every spelling. Do not go back to pino `redact` wildcard paths: they match exact keys only and cost ~85µs per log line (the walk costs ~2µs).
    - Partial exposure rule:
-     - API keys & tokens (`*apikey*`, `*token` except pagination cursors, `partnerKey`, `cadKey`, ...): truncated to first 7 characters (`value.substring(0, 7)`).
+     - API keys & tokens (`*apikey*`, `*token` except pagination cursors, `partnerKey`, `cadKey`, `clientId`, `custId`, ...): truncated to first 7 characters (`value.substring(0, 7)`).
      - Authorization headers: preserves scheme (`Bearer `, `Basic `) and truncates credential to 7 characters on both request and response (`res.headers.authorization`).
      - Request Cookies (`cookie`): preserves cookie names, masks values with `<redacted>`.
      - Response Set-Cookie (`set-cookie`): redacts only the first pair's cookie value while keeping security attributes (`Path`, `Domain`, `Max-Age`, `HttpOnly`, `Secure`, `SameSite`) intact for auditing visibility.
      - Passwords, secrets, private/signing/encryption keys, password hash fields (`pass`, `salt`) and personal data (`ssn`, `dateOfBirth`, `licenseNumber`, `doorCode`): completely masked with `<redacted>`.
+     - URLs & connection strings (`url`, `baseURL`, `href`, `uri`, `*url`, `*uri`, `connectionString`, `dsn`): `redactURLString()` strips `user:pass@` userinfo and redacts secret query parameters (returning strings without `?` or `@` unchanged).
+     - Axios error bodies (`isAxiosError === true`, checked before `toJSON()`): parses JSON and `application/x-www-form-urlencoded` string bodies up to `MAX_PARSE_BODY_BYTES` (16 KB) and redacts secret fields; larger strings become `<redacted: N chars>` / `<redacted: N bytes>`, binary/stream bodies become `<redacted: binary>`, and malformed payloads fall back to `<redacted>`.
      - Booleans, numbers and `null` under a secret name stay readable (`hasAuthSecret`, `minPasswordLength`).
-   - Retains and exports URL/header redaction helpers (`redactHeaders`, `redactOriginalURL`, `redactQuery`).
+   - Retains and exports URL/header redaction helpers (`redactHeaders`, `redactOriginalURL`, `redactQuery`, `redactURLString`), with `redactQuery` and `redactOriginalURL` sharing the same parameter redaction rules (`paramKind()`).
 
 4. **Guarded OpenTelemetry Trace Correlation (`src/otel.ts`):**
    - Mixin inspects `@opentelemetry/api` active trace spans and injects `trace_id` and `span_id`.
@@ -68,9 +70,9 @@ Version **4.0.0** is powered by **Pino**, writing structured JSON directly to `p
 
 ---
 
-## Key Differences: v3.x vs. v4.0.0
+## Key Differences: v3.x vs. v4.x
 
-| Aspect | v3.x (Winston) | v4.0.0 (Pino) |
+| Aspect | v3.x (Winston) | v4.x (Pino) |
 |---|---|---|
 | **Underlying Engine** | `winston`, `datadog-winston`, `winston-daily-rotate-file` | `pino`, `pino-http`, `pino-pretty` (dev) |
 | **Delivery Model** | In-process file rotation + in-process Datadog HTTP transport (dead config in k8s) | `process.stdout` JSON stream collected by k8s Datadog Agent (`containerCollectAll: true`) |

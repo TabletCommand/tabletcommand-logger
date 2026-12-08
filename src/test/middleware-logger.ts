@@ -187,6 +187,21 @@ describe("Logger Middleware", function() {
       redactQuery(query);
       assert.deepEqual(query, { apikey: sample });
     });
+
+    it("redactQuery and redactOriginalURL redact the same parameters the same way", () => {
+      const query = {
+        password: "hunter2",
+        token: "abcdefghijkl",
+        client_id: "CID123456789",
+        apiKey: "abcdefghijkl",
+        page: "2",
+      };
+      const redactedUrl = redactOriginalURL("/p?" + new URLSearchParams(query).toString());
+      const fromURL = Object.fromEntries(
+        new URLSearchParams(redactedUrl.substring(redactedUrl.indexOf("?") + 1))
+      );
+      assert.deepEqual(redactQuery(query), fromURL);
+    });
   });
 
   context("Redact Original URL", () => {
