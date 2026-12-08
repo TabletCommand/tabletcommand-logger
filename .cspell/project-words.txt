@@ -16,9 +16,11 @@ cadkey
 calfire
 CALNU
 Clarington
+clientid
 CLSD
 CONFIRE
 crisys
+custid
 dateofbirth
 DDTHH
 devops

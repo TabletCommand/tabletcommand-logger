@@ -1,8 +1,11 @@
 import { assert } from "chai";
+import http from "node:http";
 import { describe, it } from "node:test";
 import { Writable } from "node:stream";
 import logger from "../pino-logger";
-import { MAX_REDACT_DEPTH, redactSetCookie } from "../redaction";
+import { MAX_PARSE_BODY_BYTES, MAX_REDACT_DEPTH, redactSecrets, redactSetCookie, redactURLString } from "../redaction";
+
+// cspell:ignore Aladtec crewsense cust imagetrend SEKRET topsecret
 
 describe("Native Redaction Engine", () => {
   function createCaptureStream(lines: Record<string, unknown>[]) {
@@ -405,5 +408,266 @@ describe("Native Redaction Engine", () => {
     const err = lines[0].err as { config: { headers: { Authorization: string } } };
     assert.equal(err.config.headers.Authorization, "Bearer token12");
     assert.equal(lines[1].Authorization, "Bearer token99");
+  });
+
+  it("redacts client_id and custId to 7 chars while leaving username, email and tenant_id intact", () => {
+    const lines: Record<string, unknown>[] = [];
+    const log = logger({ name: "test", logToConsole: true }, createCaptureStream(lines));
+
+    log?.info({
+      client_id: "CID123456789",
+      clientId: "CID987654321",
+      custId: "CUST123456789",
+      cust_id: "CUST987654321",
+      username: "alice",
+      email: "alice@example.com",
+      tenant_id: "tenant-alpha",
+    }, "identifiers");
+
+    const line = lines[0];
+    assert.equal(line.client_id, "CID1234");
+    assert.equal(line.clientId, "CID9876");
+    assert.equal(line.custId, "CUST123");
+    assert.equal(line.cust_id, "CUST987");
+    assert.equal(line.username, "alice");
+    assert.equal(line.email, "alice@example.com");
+    assert.equal(line.tenant_id, "tenant-alpha");
+  });
+
+  class FakeAxiosHeaders {
+    private readonly map: Record<string, string>;
+
+    constructor(headers: Record<string, string>) {
+      this.map = headers;
+    }
+
+    toJSON() {
+      return { ...this.map };
+    }
+  }
+
+  class FakeAxiosError extends Error {
+    isAxiosError = true;
+    code?: string;
+    config: Record<string, unknown>;
+    response?: Record<string, unknown>;
+
+    constructor(message: string, code: string, config: Record<string, unknown>, response?: Record<string, unknown>) {
+      super(message);
+      this.name = "AxiosError";
+      this.code = code;
+      this.config = config;
+      this.response = response;
+    }
+
+    // Real AxiosError.prototype.toJSON strips isAxiosError and response
+    toJSON() {
+      return {
+        message: this.message,
+        name: this.name,
+        stack: this.stack,
+        config: this.config,
+        code: this.code,
+        status: this.response?.status ?? null,
+      };
+    }
+  }
+
+  it("redacts AxiosError JSON body, urlencoded body, ESO query URL, and userinfo against a local 401 server", async () => {
+    const server = http.createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        res.statusCode = 401;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ error: "invalid_client" }));
+      });
+    });
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+
+    try {
+      const address = server.address();
+      assert.isObject(address);
+      const port = (address as { port: number }).port;
+
+      const fetchStatus = (path: string, method: string, body?: string, contentType?: string) =>
+        new Promise<number>((resolve, reject) => {
+          const req = http.request({
+            hostname: "127.0.0.1",
+            port,
+            path,
+            method,
+            headers: contentType ? { "Content-Type": contentType } : undefined,
+          }, (res) => {
+            res.resume();
+            res.on("end", () => resolve(res.statusCode ?? 0));
+          });
+          req.on("error", reject);
+          if (body) {
+            req.write(body);
+          }
+          req.end();
+        });
+
+      const statusJson = await fetchStatus("/oauth/access_token", "POST", "{}", "application/json");
+      assert.equal(statusJson, 401);
+
+      const lines: Record<string, unknown>[] = [];
+      const log = logger({ name: "test", logToConsole: true }, createCaptureStream(lines));
+
+      // 1. JSON body (CrewSense / Aladtec) via both { err } and err directly
+      const rawJsonBody = JSON.stringify({
+        client_id: "CID123456789",
+        client_secret: "SEKRET456",
+        grant_type: "client_credentials",
+      });
+      const jsonErr = new FakeAxiosError(
+        "Request failed with status code 401",
+        "ERR_BAD_REQUEST",
+        {
+          url: `http://127.0.0.1:${port}/oauth/access_token`,
+          headers: new FakeAxiosHeaders({ "Content-Type": "application/json" }),
+          data: rawJsonBody,
+        },
+        { status: 401 }
+      );
+      log?.error({ err: jsonErr }, "crewsense failed");
+      log?.error(jsonErr, "crewsense failed direct");
+      assert.equal(jsonErr.config.data, rawJsonBody);
+
+      // 2. Urlencoded body (ImageTrend) via both { err } and err directly
+      const rawFormBody = "grant_type=password&username=alice&password=supersecret";
+      const formErr = new FakeAxiosError(
+        "Request failed with status code 401",
+        "ERR_BAD_REQUEST",
+        {
+          url: `http://127.0.0.1:${port}/oauth/token`,
+          headers: new FakeAxiosHeaders({ "Content-Type": "application/x-www-form-urlencoded" }),
+          data: rawFormBody,
+        },
+        { status: 401 }
+      );
+      log?.error({ err: formErr }, "imagetrend failed");
+      log?.error(formErr, "imagetrend failed direct");
+      assert.equal(formErr.config.data, rawFormBody);
+
+      // 3. ESO-style query URL
+      const esoUrl = "https://eso.example/API?custId=1234567890&vendorkey=abcdef1234567&pass=topsecret&startTime=2026-01-01";
+      const esoErr = new FakeAxiosError(
+        "Request failed with status code 401",
+        "ERR_BAD_REQUEST",
+        { url: esoUrl },
+        { status: 401 }
+      );
+      log?.error({ err: esoErr }, "eso failed");
+
+      // 4. user:pass@ URL
+      const userinfoUrl = "https://alice:topsecret@api.example.com/v1/test?api_key=abcdef1234567";
+      const userinfoErr = new FakeAxiosError(
+        "Request failed with status code 401",
+        "ERR_BAD_REQUEST",
+        { url: userinfoUrl, baseURL: "https://alice:topsecret@api.example.com" },
+        { status: 401 }
+      );
+      log?.error({ err: userinfoErr }, "userinfo failed");
+
+      assert.equal(lines.length, 6);
+
+      for (const idx of [0, 1]) {
+        const serialized = JSON.stringify(lines[idx]);
+        assert.notInclude(serialized, "SEKRET456");
+        assert.notInclude(serialized, "CID123456789");
+        const errObj = lines[idx].err as { config: { data: string } };
+        const parsedBody = JSON.parse(errObj.config.data) as Record<string, string>;
+        assert.equal(parsedBody.client_id, "CID1234");
+        assert.equal(parsedBody.client_secret, "<redacted>");
+        assert.equal(parsedBody.grant_type, "client_credentials");
+      }
+
+      for (const idx of [2, 3]) {
+        const serialized = JSON.stringify(lines[idx]);
+        assert.notInclude(serialized, "supersecret");
+        const errObj = lines[idx].err as { config: { data: string } };
+        const parsedParams = new URLSearchParams(errObj.config.data);
+        assert.equal(parsedParams.get("grant_type"), "password");
+        assert.equal(parsedParams.get("username"), "alice");
+        assert.equal(parsedParams.get("password"), "<redacted>");
+      }
+
+      const esoLine = lines[4].err as { config: { url: string } };
+      assert.notInclude(JSON.stringify(lines[4]), "topsecret");
+      assert.notInclude(JSON.stringify(lines[4]), "1234567890");
+      assert.equal(
+        esoLine.config.url,
+        "https://eso.example/API?custId=1234567&vendorkey=abcdef1&pass=<redacted>&startTime=2026-01-01"
+      );
+
+      const userinfoLine = lines[5].err as { config: { url: string; baseURL: string } };
+      const userinfoSerialized = JSON.stringify(lines[5]);
+      assert.notInclude(userinfoSerialized, "alice");
+      assert.notInclude(userinfoSerialized, "topsecret");
+      assert.equal(userinfoLine.config.url, "https://api.example.com/v1/test?api_key=abcdef1");
+      assert.equal(userinfoLine.config.baseURL, "https://api.example.com");
+    } finally {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  });
+
+  it("caps oversized Axios bodies, masks binary and malformed bodies, and leaves plain URLs untouched", () => {
+    const lines: Record<string, unknown>[] = [];
+    const log = logger({ name: "test", logToConsole: true }, createCaptureStream(lines));
+
+    const oversized = JSON.stringify({ client_secret: "secret", pad: "x".repeat(MAX_PARSE_BODY_BYTES + 100) });
+    const oversizedBytes = Buffer.byteLength(oversized, "utf8");
+    class FakeStream {
+      readable = true;
+    }
+
+    log?.error({
+      err: new FakeAxiosError("oversized", "ERR", { data: oversized }),
+    }, "oversized");
+    log?.error({
+      err: new FakeAxiosError("buffer", "ERR", { data: Buffer.from("secret-bytes") }),
+    }, "buffer");
+    log?.error({
+      err: new FakeAxiosError("uint8", "ERR", { data: new Uint8Array([1, 2, 3]) }),
+    }, "uint8");
+    log?.error({
+      err: new FakeAxiosError("stream", "ERR", { data: new FakeStream() }),
+    }, "stream");
+    log?.error({
+      err: new FakeAxiosError("bad-json", "ERR", { data: "{not-json: secret" }),
+    }, "bad-json");
+    log?.error({
+      err: new FakeAxiosError("bad-form", "ERR", {
+        headers: new FakeAxiosHeaders({ "Content-Type": "application/x-www-form-urlencoded" }),
+        data: "not-a-kv-pair",
+      }),
+    }, "bad-form");
+
+    assert.equal((lines[0].err as { config: { data: string } }).config.data, `<redacted: ${oversizedBytes} bytes>`);
+    assert.equal((lines[1].err as { config: { data: string } }).config.data, "<redacted: binary>");
+    assert.equal((lines[2].err as { config: { data: string } }).config.data, "<redacted: binary>");
+    assert.equal((lines[3].err as { config: { data: string } }).config.data, "<redacted: binary>");
+    assert.equal((lines[4].err as { config: { data: string } }).config.data, "<redacted>");
+    assert.equal((lines[5].err as { config: { data: string } }).config.data, "<redacted>");
+
+    const plainUrl = "/api/v1/schedule/shifts";
+    assert.strictEqual(redactURLString(plainUrl), plainUrl);
+    const urlObj = {
+      url: plainUrl,
+      baseURL: "https://api.example.com",
+      href: "https://api.example.com/v1/items",
+      uri: "/v1/items",
+      endpointUrl: "https://api.example.com/endpoint",
+    };
+    assert.strictEqual(redactSecrets(urlObj), urlObj);
+
+    const emailQueryUrl = "https://example.com/users?email=alice@example.com";
+    assert.equal(redactURLString(emailQueryUrl), emailQueryUrl);
   });
 });

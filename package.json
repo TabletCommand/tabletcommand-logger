@@ -1,6 +1,6 @@
 {
   "name": "tabletcommand-logger",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "description": "Tablet Command Logging Configuration",
   "peerDependencies": {
     "@opentelemetry/api": "^1.0.0",

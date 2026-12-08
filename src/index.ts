@@ -5,7 +5,14 @@ import _statusLogger from "./middleware/status-logger";
 
 export { LoggerConfig, StrictLogger, StrictLogMethod, LoggerModule } from "./logger-types";
 export { redactHeaders, redactOriginalURL, redactQuery } from "./middleware/logger";
-export { MAX_REDACT_DEPTH, redactSecrets, redactSetCookie, secretKind } from "./redaction";
+export {
+  MAX_PARSE_BODY_BYTES,
+  MAX_REDACT_DEPTH,
+  redactSecrets,
+  redactSetCookie,
+  redactURLString,
+  secretKind,
+} from "./redaction";
 export { isPinoPrettyAvailable } from "./pino-logger";
 
 export const logger = _logger;
